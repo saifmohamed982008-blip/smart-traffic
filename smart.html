@@ -1,0 +1,215 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Smart Traffic 3D</title>
+<style>
+:root{--bg:#f4f5f7;--fg:#1b1f24;--card:#fff;--line:#d5d9e0;--acc:#1f6feb;--mut:#5b6570;color-scheme:light;box-sizing:border-box;padding-top:env(safe-area-inset-top,0px);padding-bottom:env(safe-area-inset-bottom,0px)}
+@media (prefers-color-scheme:dark){:root:not([data-theme="light"]){--bg:#14171b;--fg:#e8ebef;--card:#1d2127;--line:#303640;--acc:#58a6ff;--mut:#9aa5b1;color-scheme:dark}}
+:root[data-theme="dark"]{--bg:#14171b;--fg:#e8ebef;--card:#1d2127;--line:#303640;--acc:#58a6ff;--mut:#9aa5b1;color-scheme:dark}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--fg);font:14px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+#app{display:grid;grid-template-rows:minmax(300px,56dvh) auto}
+#stage{position:relative;min-height:300px;background:#bcd3e8;touch-action:none;overflow:hidden}
+canvas{display:block;width:100%;height:100%}
+.hud{position:absolute;left:8px;right:8px;display:flex;gap:6px;flex-wrap:wrap;align-items:center}
+#top{top:8px}#bot{bottom:8px;justify-content:space-between}
+.pill{background:rgba(20,23,27,.72);color:#fff;border-radius:999px;padding:4px 12px;font-size:12px;backdrop-filter:blur(4px)}
+button{font:inherit;color:inherit;cursor:pointer}
+.hb{border:0;background:rgba(20,23,27,.72);color:#fff;border-radius:999px;padding:6px 14px;font-size:13px}
+.hb.on{background:var(--acc)}
+aside{padding:12px;display:flex;flex-direction:column;gap:12px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:12px;padding:12px}
+h3{margin:0 0 8px;font-size:14px}
+.row{display:grid;grid-template-columns:62px 1fr 26px;gap:8px;align-items:center;margin:4px 0}
+input[type=range]{width:100%;accent-color:var(--acc)}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+.tabs{display:flex;gap:4px;flex-wrap:wrap;margin-bottom:10px}
+.tab{border:1px solid var(--line);background:transparent;border-radius:8px;padding:5px 10px;font-size:13px}
+.tab[aria-selected=true]{background:var(--acc);border-color:var(--acc);color:#fff}
+table{width:100%;border-collapse:collapse;font-size:13px}
+th,td{padding:4px 6px;text-align:right;border-bottom:1px solid var(--line)}th:first-child,td:first-child{text-align:left}
+pre{margin:0;padding:10px;background:var(--bg);border:1px solid var(--line);border-radius:8px;overflow-x:auto;font-size:12px}
+code{background:var(--bg);padding:1px 5px;border-radius:4px}
+.big{font-size:17px;font-weight:600;text-align:center;padding:8px;background:var(--bg);border-radius:8px;margin:6px 0}
+.mut{color:var(--mut);font-size:13px}
+input[type=number]{width:90px;padding:5px;border-radius:6px;border:1px solid var(--line);background:var(--bg);color:var(--fg);font:inherit}
+svg text{fill:currentColor;font-size:10px}
+@media (min-width:900px){html,body{height:100%}#app{grid-template-rows:100%;grid-template-columns:1fr 420px;height:100%}#stage{min-height:0}aside{overflow:auto}}
+</style>
+</head>
+<body>
+<div id="app">
+<div id="stage">
+<canvas id="c"></canvas>
+<div class="hud" id="top">
+<button class="hb on" id="bF">Follow car</button><button class="hb" id="bD">Driver view</button><button class="hb" id="bO">Overview</button><button class="hb" id="bN">Next car ▶</button>
+</div>
+<div class="hud" id="bot"><span class="pill" id="sig"></span><span class="pill" id="info"></span></div>
+</div>
+<aside>
+<div class="card">
+<h3>Cars waiting on each road (N)</h3>
+<div id="sl"></div>
+<div class="row"><span>Speed</span><input type="range" id="sp" min="1" max="6" value="3"><span id="spv">×3</span></div>
+<div class="mut">Drag to rotate, scroll or pinch to zoom. Tap any car to follow it.</div>
+</div>
+<div class="card">
+<div class="tabs" role="tablist" id="tabs"></div>
+<div id="tc"></div>
+</div>
+</aside>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script>
+const NAMES=['North','East','South','West'],COL=['#e5484d','#3b82f6','#f5a524','#22c55e'];
+const DIR=[[0,1],[-1,0],[0,-1],[1,0]],N=[8,5,10,3],STOP=-8.5,V0=12,YEL=3,ALL=2;
+const $=s=>document.querySelector(s);
+/* ---------- signal logic ---------- */
+let ph=0,stage='G',tl=0,G=[],speed=3;
+const calcG=()=>{const t=N.reduce((a,b)=>a+b,0);return N.map(n=>10+60*(t?n/t:0))};
+const startPhase=()=>{G=calcG();tl=G[ph];stage='G'};
+const light=k=>k!==ph?'R':stage==='G'?'G':stage==='Y'?'Y':'R';
+function stepLight(dt){tl-=dt;if(tl<=0){if(stage==='G'){stage='Y';tl=YEL}else if(stage==='Y'){stage='A';tl=ALL}else{ph=(ph+1)%4;startPhase()}}}
+/* ---------- scene ---------- */
+const stage_=$('#stage'),cv=$('#c');
+const R=new THREE.WebGLRenderer({canvas:cv,antialias:true});
+R.shadowMap.enabled=true;R.shadowMap.type=THREE.PCFSoftShadowMap;R.setPixelRatio(Math.min(devicePixelRatio,2));
+const scene=new THREE.Scene();const cvT=(w,h,f)=>{const c=document.createElement('canvas');c.width=w;c.height=h;f(c.getContext('2d'),w,h);const t=new THREE.CanvasTexture(c);t.wrapS=t.wrapT=THREE.RepeatWrapping;return t};
+scene.background=cvT(4,256,(x,w,h)=>{const g=x.createLinearGradient(0,0,0,h);g.addColorStop(0,'#5a8fd0');g.addColorStop(.6,'#bcd6ee');g.addColorStop(1,'#dfe9f0');x.fillStyle=g;x.fillRect(0,0,w,h)});scene.fog=new THREE.Fog(0xcfe0ee,90,230);
+const cam=new THREE.PerspectiveCamera(60,1,.3,500);
+scene.add(new THREE.HemisphereLight(0xffffff,0x6d7a5c,.75));
+const sun=new THREE.DirectionalLight(0xffffff,.85);sun.position.set(40,80,30);sun.castShadow=true;
+sun.shadow.mapSize.set(1024,1024);Object.assign(sun.shadow.camera,{left:-70,right:70,top:70,bottom:-70,far:250});scene.add(sun);
+const M=(c,o={})=>new THREE.MeshStandardMaterial(Object.assign({color:c,roughness:.8},o));
+const box=(w,h,d,m,x,y,z,p=scene)=>{const o=new THREE.Mesh(new THREE.BoxGeometry(w,h,d),m);o.position.set(x,y,z);o.castShadow=o.receiveShadow=true;p.add(o);return o};
+const grassT=cvT(64,64,(x,w,h)=>{x.fillStyle='#6f8f4e';x.fillRect(0,0,w,h);for(let i=0;i<500;i++){x.fillStyle=`hsl(${85+Math.random()*25},35%,${28+Math.random()*20}%)`;x.fillRect(Math.random()*w,Math.random()*h,2,2)}});grassT.repeat.set(90,90);
+const ground=new THREE.Mesh(new THREE.PlaneGeometry(700,700),M(0xffffff,{map:grassT}));ground.rotation.x=-Math.PI/2;ground.receiveShadow=true;scene.add(ground);
+const asT=cvT(64,64,(x,w,h)=>{x.fillStyle='#3a3b3f';x.fillRect(0,0,w,h);for(let i=0;i<600;i++){x.fillStyle=`hsl(220,5%,${18+Math.random()*16}%)`;x.fillRect(Math.random()*w,Math.random()*h,1.5,1.5)}});const as2=asT.clone();as2.needsUpdate=true;asT.repeat.set(60,2);as2.repeat.set(2,60);
+const road=M(0xffffff,{map:asT}),road2=M(0xffffff,{map:as2}),white=M(0xf0f0f0,{roughness:.6});
+const winT=cvT(64,64,(x,w,h)=>{x.fillStyle='#c9ccd1';x.fillRect(0,0,w,h);for(let r=0;r<4;r++)for(let c=0;c<4;c++){x.fillStyle=Math.random()<.3?'#ffe9a8':'#33465c';x.fillRect(4+c*15,5+r*15,9,9)}});
+box(320,.1,8,road,0,.05,0);box(8,.1,320,road2,0,.06,0);for(const sx of[-1,1])for(const sz of[-1,1]){const sw=M(0x9a9a96);box(146,.25,4,sw,sx*77,.125,sz*6);box(4,.25,142,sw,sx*6,.125,sz*79)}
+for(let i=-150;i<=150;i+=8){if(Math.abs(i)<6)continue;box(3,.02,.2,white,i,.11,0);box(.2,.02,3,white,0,.11,i)}
+let seed=7;const rnd=()=>(seed=(seed*16807)%2147483647)/2147483647;
+for(let i=0;i<16;i++){const sx=i%2?1:-1,sz=i%4<2?1:-1,x=sx*(14+rnd()*45),z=sz*(14+rnd()*45),h=6+rnd()*22;
+{const t=winT.clone();t.needsUpdate=true;t.repeat.set(1,Math.max(1,Math.round(h/14)));box(8+rnd()*6,h,8+rnd()*6,M(new THREE.Color().setHSL(.08+rnd()*.1,.15,.7+rnd()*.25),{map:t}),x,h/2,z)}}
+for(let i=0;i<22;i++){const sx=rnd()<.5?-1:1,t=(rnd()-.5)*200,onX=i%2;const o=7+rnd()*2,x=onX?t:sx*o,z=onX?sx*o:t;if(Math.abs(t)<10)continue;
+box(.4,2,.4,M(0x6b4a2b),x,1,z);const c=new THREE.Mesh(new THREE.ConeGeometry(1.8,4.5,8),M(0x2f7d3a));c.position.set(x,4,z);c.castShadow=true;scene.add(c)}
+/* approach frames: local +X = driving direction, local +Z = right-hand side */
+const frames=[],lamps=[];
+DIR.forEach((d,k)=>{const f=new THREE.Group();f.rotation.y=Math.atan2(-d[1],d[0]);scene.add(f);frames.push(f);
+box(.4,.03,4,white,STOP,.12,2,f);for(let z=.7;z<3.5;z+=1.3)box(2.4,.03,.7,white,-6,.12,z,f);
+box(.25,5,.25,M(0x555a60),-9.2,2.5,4.8,f);box(.5,1.7,.8,M(0x15171a),-9.2,5.2,4.8,f);
+lamps[k]=['R','Y','G'].map((c,i)=>{const m=M(0x222222,{emissive:0x000000});const s=new THREE.Mesh(new THREE.SphereGeometry(.22,12,12),m);s.position.set(-9.6,5.75-i*.55,4.8);f.add(s);return m})});
+const WH=new THREE.CylinderGeometry(.38,.38,.3,16),WM=M(0x151515),HUB=M(0xb0b4ba,{metalness:.6,roughness:.4}),HG=new THREE.CylinderGeometry(.2,.2,.32,10);
+const GLASS=M(0x1c2733,{roughness:.2,metalness:.3}),HL=M(0xfff6c8,{emissive:0xffe9a0,emissiveIntensity:.8}),TL=M(0xaa0000,{emissive:0xff0000,emissiveIntensity:.6});
+const PAL=[0xd33f49,0x2a6fdb,0xf2b705,0xe8e8e8,0x222831,0x2fa84f,0xff7a1a,0x7a4bd8];
+const cars=[[],[],[],[]];let carId=0,sel=null;const pick=[];
+function mkCar(k,s){const g=new THREE.Group(),bm=new THREE.MeshPhysicalMaterial({color:PAL[carId%PAL.length],roughness:.3,metalness:.5,clearcoat:1,clearcoatRoughness:.08});
+const b=box(4.2,.7,1.8,bm,0,.65,0,g);box(4.25,.18,1.85,WM,0,.42,0,g);box(2.2,.65,1.6,GLASS,-.3,1.3,0,g);
+box(.1,.25,.4,HL,2.1,.7,.6,g);box(.1,.25,.4,HL,2.1,.7,-.6,g);box(.1,.25,.4,TL,-2.1,.7,.6,g);box(.1,.25,.4,TL,-2.1,.7,-.6,g);
+const wp=[];[[1.35,.95],[1.35,-.95],[-1.35,.95],[-1.35,-.95]].forEach(([x,z])=>{const p=new THREE.Group();p.position.set(x,.38,z);
+const w=new THREE.Mesh(WH,WM);w.rotation.x=Math.PI/2;w.castShadow=true;const h=new THREE.Mesh(HG,HUB);h.rotation.x=Math.PI/2;
+const sp=new THREE.Mesh(new THREE.BoxGeometry(.7,.08,.34),HUB);p.add(w,h,sp);g.add(p);wp.push(p)});
+const c={g,s,v:0,wr:0,wp,id:++carId,k};b.userData.car=c;pick.push(b);g.position.set(s,0,2);frames[k].add(g);return c}
+function setCount(k,n){const L=cars[k];while(L.length<n){const rear=L.length?Math.min(...L.map(c=>c.s)):-6;L.push(mkCar(k,Math.min(rear-7.5,-14)))}
+while(L.length>n){const r=L.reduce((a,b)=>a.s<b.s?a:b);L.splice(L.indexOf(r),1);frames[k].remove(r.g);const idx=pick.indexOf(r.g.children[0]);if(idx!==-1)pick.splice(idx,1);if(sel===r)sel=null}
+if(!sel)sel=cars.flat()[0]||null}
+function step(dt){stepLight(dt);
+for(let k=0;k<4;k++){const L=cars[k].sort((a,b)=>b.s-a.s),lt=light(k);
+L.forEach((c,i)=>{const ld=L[i-1];let gap=ld?ld.s-c.s-5.7:1e9;const ds=STOP-(c.s+2.1);
+if(ds>-.6&&(lt==='R'||(lt==='Y'&&ds>c.v*c.v/10)))gap=Math.min(gap,ds);
+const vt=gap<.3?0:Math.min(V0,Math.sqrt(7*Math.max(gap,0)));
+c.v=Math.max(0,c.v+Math.max(-9*dt,Math.min(3.5*dt,vt-c.v)));c.s+=c.v*dt;
+if(ld&&c.s>ld.s-5.7){c.s=ld.s-5.7;c.v=Math.min(c.v,ld.v)}c.wr+=c.v*dt/.38});
+L.forEach(c=>{if(c.s>80){const rear=Math.min(...L.filter(o=>o!==c).map(o=>o.s),0);c.s=Math.min(rear-7.5,-60);c.v=V0*.6}})}}
+/* ---------- camera ---------- */
+let mode='follow';const cur={tx:0,ty:0,tz:0,az:.8,pol:1,rad:95},goal={az:.8,pol:1.05,rad:14,off:0};
+const wp=c=>{const d=DIR[c.k];return[d[0]*c.s-d[1]*2,d[1]*c.s+d[0]*2]};
+function setMode(m){mode=m;goal.off=0;if(m==='follow'){goal.pol=1.38;goal.rad=9}else if(m==='ov'){goal.pol=1;goal.rad=95;goal.az=.8}
+$('#bF').classList.toggle('on',m==='follow');$('#bO').classList.toggle('on',m==='ov');$('#bD').classList.toggle('on',m==='drive')}
+$('#bF').onclick=()=>setMode('follow');$('#bD').onclick=()=>setMode('drive');$('#bO').onclick=()=>setMode('ov');
+$('#bN').onclick=()=>{const a=cars.flat();if(!a.length)return;sel=a[(a.indexOf(sel)+1)%a.length];setMode('follow')};
+const ring=new THREE.Mesh(new THREE.RingGeometry(2.4,2.8,32),new THREE.MeshBasicMaterial({color:0xffd400,side:2}));ring.rotation.x=-Math.PI/2;scene.add(ring);
+const ptr=new Map();let moved=0;
+cv.addEventListener('pointerdown',e=>{cv.setPointerCapture(e.pointerId);ptr.set(e.pointerId,[e.clientX,e.clientY]);moved=0});
+cv.addEventListener('pointermove',e=>{const p=ptr.get(e.pointerId);if(!p)return;
+if(ptr.size===2){const a=[...ptr.values()],d0=Math.hypot(a[0][0]-a[1][0],a[0][1]-a[1][1]);p[0]=e.clientX;p[1]=e.clientY;const b=[...ptr.values()],d1=Math.hypot(b[0][0]-b[1][0],b[0][1]-b[1][1]);if(d1>0)zoom(d0/d1);moved=9;return}
+const dx=e.clientX-p[0],dy=e.clientY-p[1];moved+=Math.abs(dx)+Math.abs(dy);p[0]=e.clientX;p[1]=e.clientY;
+if(mode==='follow')goal.off-=dx*.006;else goal.az-=dx*.006;goal.pol=Math.max(.2,Math.min(1.5,goal.pol-dy*.005))});
+cv.addEventListener('pointerup',e=>{ptr.delete(e.pointerId);if(moved<6){const r=cv.getBoundingClientRect(),ms=new THREE.Vector2((e.clientX-r.left)/r.width*2-1,-(e.clientY-r.top)/r.height*2+1);
+const rc=new THREE.Raycaster();rc.setFromCamera(ms,cam);const h=rc.intersectObjects(pick,false)[0];if(h){sel=h.object.userData.car;setMode('follow')}}});
+cv.addEventListener('pointercancel',e=>ptr.delete(e.pointerId));
+const zoom=f=>{goal.rad=mode==='follow'?Math.max(5,Math.min(45,goal.rad*f)):Math.max(20,Math.min(200,goal.rad*f))};
+cv.addEventListener('wheel',e=>{e.preventDefault();zoom(1+e.deltaY*.001)},{passive:false});
+function updCam(dt){const k=1-Math.exp(-dt*5);let tx=0,ty=0,tz=0,az=goal.az;
+if(mode==='drive'&&sel){const [x,z]=wp(sel),d=DIR[sel.k];cur.tx=x;cur.ty=1.1;cur.tz=z;cam.position.set(x+d[0]*.3,1.3,z+d[1]*.3);cam.lookAt(x+d[0]*25,1.2,z+d[1]*25);return}
+if(mode==='follow'&&sel){const [x,z]=wp(sel),d=DIR[sel.k];tx=x+d[0]*2.5;ty=1;tz=z+d[1]*2.5;az=Math.atan2(-d[0],-d[1])+.45+goal.off}
+cur.tx+=(tx-cur.tx)*k;cur.ty+=(ty-cur.ty)*k;cur.tz+=(tz-cur.tz)*k;
+const da=((az-cur.az+Math.PI)%(2*Math.PI)+2*Math.PI)%(2*Math.PI)-Math.PI;cur.az+=da*k;cur.pol+=(goal.pol-cur.pol)*k;cur.rad+=(goal.rad-cur.rad)*k;
+const s=Math.sin(cur.pol);cam.position.set(cur.tx+cur.rad*s*Math.sin(cur.az),cur.ty+cur.rad*Math.cos(cur.pol),cur.tz+cur.rad*s*Math.cos(cur.az));cam.lookAt(cur.tx,cur.ty,cur.tz)}
+/* ---------- UI ---------- */
+const sl=$('#sl');NAMES.forEach((n,k)=>{const r=document.createElement('div');r.className='row';
+r.innerHTML=`<span><i class="dot" style="background:${COL[k]}"></i>${n}</span><input type="range" min="0" max="15" value="${N[k]}"><span>${N[k]}</span>`;
+r.querySelector('input').oninput=e=>{N[k]=+e.target.value;r.lastElementChild.textContent=N[k];setCount(k,N[k]);render()};sl.append(r)});
+$('#sp').oninput=e=>{speed=+e.target.value;$('#spv').textContent='×'+speed};
+const TABS={Math:()=>mathHTML(),TPSIT:()=>tpHTML(),Informatics:()=>infHTML(),'Systems & Networks':()=>netHTML()};let tab='Math';
+const tabs=$('#tabs');Object.keys(TABS).forEach(t=>{const b=document.createElement('button');b.className='tab';b.textContent=t;b.setAttribute('role','tab');
+b.onclick=()=>{tab=t;render()};tabs.append(b)});
+function mathHTML(){const g=calcG(),T=N.reduce((a,b)=>a+b,0),sum=g.reduce((a,b)=>a+b,0),cyc=sum+4*(YEL+ALL);
+const X=s=>36+248*s,Y=v=>140-v*126/80;
+const dots=N.map((n,k)=>{const s=T?n/T:0;return`<circle cx="${X(s)}" cy="${Y(g[k])}" r="5" fill="${COL[k]}"/><text x="${X(s)+7}" y="${Y(g[k])-6}">${NAMES[k][0]}</text>`}).join('');
+return`<p><b>What is G?</b> G is the <b>green time</b> (in seconds) that one road gets. The computer chooses it from how many cars are waiting:</p>
+<div class="big">G = 10 + 60 × (N ÷ Ntot)</div>
+<p class="mut"><b>N</b> = cars on this road · <b>Ntot</b> = cars on all 4 roads · <b>10</b> = minimum green for everyone · <b>60</b> = extra seconds shared out by traffic.</p>
+<table><tr><th>Road</th><th>N</th><th>N ÷ Ntot</th><th>G (s)</th></tr>${N.map((n,k)=>`<tr><td><i class="dot" style="background:${COL[k]}"></i>${NAMES[k]}</td><td>${n}</td><td>${T?(n/T).toFixed(2):'0.00'}</td><td><b>${g[k].toFixed(1)}</b></td></tr>`).join('')}
+<tr><td>Total</td><td>${T}</td><td>1.00</td><td><b>${sum.toFixed(0)}</b></td></tr></table>
+<svg viewBox="0 0 300 170" style="width:100%;margin-top:10px"><line x1="36" y1="140" x2="284" y2="140" stroke="currentColor"/><line x1="36" y1="140" x2="36" y2="10" stroke="currentColor"/>
+<line x1="${X(0)}" y1="${Y(10)}" x2="${X(1)}" y2="${Y(70)}" stroke="var(--acc)" stroke-width="2"/>
+<text x="30" y="${Y(10)+3}" text-anchor="end">10</text><text x="30" y="${Y(70)+3}" text-anchor="end">70</text><text x="36" y="152" text-anchor="middle">0</text><text x="160" y="152" text-anchor="middle">0.5</text><text x="284" y="152" text-anchor="middle">1</text>
+<text x="160" y="166" text-anchor="middle">N ÷ Ntot (share of cars)</text><text x="4" y="8">G (s)</text>${dots}</svg>
+<p class="mut"><b>Domain:</b> 0 ≤ N ≤ Ntot, so N ÷ Ntot goes from 0 to 1 and G goes from 10 s to 70 s. It is a straight line (linear function): slope 60, intercept 10. The four G values always add up to 4×10 + 60 = 100 s. Add ${YEL} s yellow + ${ALL} s all-red per road and one full cycle lasts <b>${cyc.toFixed(0)} s</b>.</p>`}
+function tpHTML(){const T=N.reduce((a,b)=>a+b,0);return`<p>The controller stores numbers in binary. Try any whole number:</p>
+<p><input type="number" id="nin" min="0" max="65535" value="${T}"></p><div id="nout"></div>
+<p><b>Fetch–Decode–Execute</b> (how the CPU in the controller works):</p><ol><li><b>Fetch</b>: read the next instruction, e.g. “read car counts”.</li><li><b>Decode</b>: the control unit understands it is “G = 10 + 60·N/Ntot”.</li><li><b>Execute</b>: the ALU computes G and the lights change.</li></ol>`}
+function conv(){const i=$('#nin');if(!i)return;const n=Math.max(0,Math.floor(+i.value||0));$('#nout').innerHTML=`<table><tr><td>Decimal</td><td>${n}</td></tr><tr><td>Binary</td><td>${n.toString(2).padStart(8,'0')}</td></tr><tr><td>Octal</td><td>${n.toString(8)}</td></tr><tr><td>Hexadecimal</td><td>${n.toString(16).toUpperCase()}</td></tr></table>`}
+function infHTML(){return`<p>C++ program that computes G for the four roads:</p><pre>#include &lt;iostream&gt;
+using namespace std;
+
+int main() {
+  int n[4], tot = 0;
+  for (int i = 0; i &lt; 4; i++) {
+    cin &gt;&gt; n[i];       // cars on road i
+    tot += n[i];
+  }
+  for (int i = 0; i &lt; 4; i++) {
+    double share = tot ? n[i] / (double)tot : 0;
+    double g = 10 + 60 * share;
+    cout &lt;&lt; "Road " &lt;&lt; i &lt;&lt; ": " &lt;&lt; g &lt;&lt; " s" &lt;&lt; endl;
+  }
+  return 0;
+}</pre><p class="mut">Input: <code>${N.join(' ')}</code> → output: ${calcG().map((g,k)=>g.toFixed(1)).join(' s, ')} s</p>`}
+function netHTML(){const b=(x,y,t,u)=>`<rect x="${x}" y="${y}" width="86" height="44" rx="8" fill="none" stroke="currentColor"/><text x="${x+43}" y="${y+19}" text-anchor="middle">${t}</text><text x="${x+43}" y="${y+33}" text-anchor="middle">${u}</text>`;
+return`<svg viewBox="0 0 300 120" style="width:100%;max-width:400px;display:block;margin:auto">${b(6,38,'Sensors','cameras (client)')}${b(107,38,'Controller','server')}${b(208,38,'Traffic lights','client')}
+<path d="M92 60h15" stroke="currentColor" marker-end="url(#a)"/><path d="M193 60h15" stroke="currentColor" marker-end="url(#a)"/><defs><marker id="a" markerWidth="6" markerHeight="6" refX="5" refY="3" orient="auto"><path d="M0 0L6 3L0 6z" fill="currentColor"/></marker></defs>
+<text x="150" y="20" text-anchor="middle">Local network (Ethernet / Wi-Fi), TCP/IP</text><text x="150" y="108" text-anchor="middle">IP: 192.168.1.10 · port 5000</text></svg>
+<p>Sensors send the car count N to the controller. The controller runs the formula and answers each traffic light with a command (RED / YELLOW / GREEN).</p><p class="mut">Ideas to discuss: IP addressing, TCP vs UDP, latency, security of the network.</p>`}
+function render(){[...tabs.children].forEach(b=>b.setAttribute('aria-selected',b.textContent===tab));$('#tc').innerHTML=TABS[tab]();
+const i=$('#nin');if(i)i.oninput=conv;conv()}
+/* ---------- loop ---------- */
+function resize(){const w=stage_.clientWidth,h=stage_.clientHeight;R.setSize(w,h,false);cam.aspect=w/h;cam.updateProjectionMatrix()}
+new ResizeObserver(resize).observe(stage_);
+const LC={R:0xff3b30,Y:0xffc400,G:0x2ee66b};
+let last=performance.now();
+function frame(t){const dt=Math.min((t-last)/1000,.1);last=t;let n=Math.ceil(dt*speed/.05)||1;for(let i=0;i<n;i++)step(dt*speed/n);
+cars.flat().forEach(c=>{c.g.position.x=c.s;c.wp.forEach(p=>p.rotation.z=-c.wr)});
+for(let k=0;k<4;k++){const l=light(k);lamps[k].forEach((m,i)=>{const on='RYG'[i]===l;m.color.set(on?LC['RYG'[i]]:0x222222);m.emissive.set(on?LC['RYG'[i]]:0x000000);m.emissiveIntensity=on?1.2:0})}
+if(sel){const [x,z]=wp(sel);ring.position.set(x,.15,z);ring.visible=true;const ls=light(sel.k),d=STOP-(sel.s+2.1);
+$('#info').textContent=`Car #${sel.id} · ${Math.round(sel.v*3.6)} km/h · ${NAMES[sel.k]} road · ${sel.v>.3?'moving':(d<3&&ls!=='G'?'waiting at the light':'in the queue')}`}else ring.visible=false;
+$('#sig').innerHTML=`${NAMES[ph]}: <b>${stage==='G'?'GREEN':stage==='Y'?'YELLOW':'ALL RED'}</b> · ${Math.max(0,tl).toFixed(0)} s`;
+updCam(dt);R.render(scene,cam);requestAnimationFrame(frame)}
+startPhase();NAMES.forEach((_,k)=>setCount(k,N[k]));cur.tx=0;render();resize();setMode('follow');requestAnimationFrame(frame);
+</script>
+</body>
+</html>
